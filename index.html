@@ -243,7 +243,7 @@ body::before {
 
 <!-- Hero -->
 <section class="hero" id="hero">
-  <div class="hero-bg" id="heroBg"></div>
+  <div class="hero-bg" id="heroBg"><img class="hero-bg-img" id="heroBgImg" alt="" fetchpriority="high" decoding="async"></div>
   <div class="hero-shade"></div>
   <div class="hero-content">
     <h1 class="hero-logo" id="heroTitle">Loading…</h1>
@@ -1420,12 +1420,84 @@ select:focus-visible,
     will-change: auto;
   }
 }
+
+/* Performance fixes: reserve layout space so content loading causes no shifts */
+html {
+  scrollbar-gutter: stable;
+}
+.hero-logo {
+  display: flex;
+  align-items: flex-end;
+  min-height: 2em;
+}
+.hero-meta {
+  min-height: 21px;
+}
+.hero-overview {
+  min-height: 72px;
+}
+.row:not(.providers-row) {
+  min-height: 284px;
+}
+.hero-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 42%;
+  display: block;
+}
+.skeleton-card {
+  width: 150px;
+  flex-shrink: 0;
+}
+.skeleton-poster {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, .05);
+  animation: none;
+}
+.skeleton-poster::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .09), transparent);
+  transform: translateX(-100%);
+  animation: shimmerSlide 1.6s infinite;
+}
+@keyframes shimmerSlide {
+  100% { transform: translateX(100%); }
+}
+.skeleton-line {
+  height: 13px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .06);
+  margin-top: 10px;
+}
+.skeleton-line.short {
+  width: 55%;
+  height: 12px;
+  margin-top: 6px;
+}
+@media (max-width: 760px) {
+  .row:not(.providers-row) {
+    min-height: 239px;
+  }
+  .skeleton-card {
+    width: 120px;
+  }
+  .skeleton-poster {
+    width: 120px;
+  }
+}
 </style>
 <script>
 /* ---------- TMDB Data API & Image Configuration (from old-index) ---------- */
 const TMDB_API_KEY = '67e5fcd03c7b5bc5f58ceba00b4abe49';
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w342';
+const TMDB_POSTER_SMALL = 'https://image.tmdb.org/t/p/w185';
 const TMDB_BACKDROP_BASE = 'https://image.tmdb.org/t/p/w1280';
 
 const apiCache = new Map();
@@ -1525,6 +1597,7 @@ function normalizeItem(raw, fallbackType = null) {
   const rating = typeof raw.vote_average === 'number' && raw.vote_average > 0 ? raw.vote_average : null;
   const genre = raw.genres?.[0]?.name || (raw.genre_ids?.length ? GENRES[raw.genre_ids[0]] : '') || (type === 'tv' ? 'Series' : 'Movie');
   const poster = raw.poster_path ? `${TMDB_IMAGE_BASE}${raw.poster_path}` : '';
+  const posterSmall = raw.poster_path ? `${TMDB_POSTER_SMALL}${raw.poster_path}` : '';
   const backdrop = raw.backdrop_path ? `${TMDB_BACKDROP_BASE}${raw.backdrop_path}` : poster;
   const key = `${type}:${raw.id}`;
 
@@ -1539,6 +1612,7 @@ function normalizeItem(raw, fallbackType = null) {
     genre,
     overview: raw.overview || 'Stream this title on Eyad Flex.',
     poster,
+    posterSmall,
     backdrop
   };
   ITEMS_BY_KEY.set(key, item);
@@ -1559,7 +1633,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 
 function cardHTML(item) {
   const posterImg = item.poster
-    ? `<img class="poster-img" src="${esc(item.poster)}" alt="${esc(item.title)}" loading="lazy" decoding="async" onerror="this.remove()">`
+    ? `<img class="poster-img" src="${esc(item.poster)}" srcset="${esc(item.posterSmall)} 185w, ${esc(item.poster)} 342w" sizes="(max-width:760px) 120px, 150px" alt="${esc(item.title)}" loading="lazy" decoding="async" onerror="this.remove()">`
     : '';
   return `<div class="card" data-key="${esc(item.key)}" tabindex="0" role="button" aria-label="View details for ${esc(item.title)}">
     <div class="poster">
@@ -1583,7 +1657,8 @@ function cardHTML(item) {
 }
 
 function skeletonRowHTML(count = 8) {
-  return Array.from({ length: count }, () => '<div class="skeleton-poster"></div>').join('');
+  return Array.from({ length: count }, () =>
+    '<div class="skeleton-card"><div class="skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>').join('');
 }
 
 /* ---------- Providers ---------- */
@@ -1623,31 +1698,111 @@ function renderRow(rowId, rawList, fallbackType = null) {
 }
 
 /* ---------- Load TMDB Catalog ---------- */
+const CATALOG_CACHE_KEY = 'eyadflex_catalog_v1';
+const ROW_FETCHES = [
+  ['rowTrendingMovies', '/trending/movie/week', {}, 'movie'],
+  ['rowTrendingSeries', '/trending/tv/week', {}, 'tv'],
+  ['rowAction', '/discover/movie', { with_genres: '28', sort_by: 'popularity.desc' }, 'movie'],
+  ['rowComedy', '/discover/movie', { with_genres: '35', sort_by: 'popularity.desc' }, 'movie'],
+  ['rowDrama', '/discover/movie', { with_genres: '18', sort_by: 'vote_average.desc', 'vote_count.gte': '1500' }, 'movie'],
+  ['rowNewReleases', '/movie/now_playing', {}, 'movie'],
+  ['rowBingeSeries', '/tv/top_rated', {}, 'tv']
+];
+
+function paintTrending(trending) {
+  if (!trending?.results) return false;
+  const valid = trending.results.filter(i => i.media_type === 'movie' || i.media_type === 'tv');
+  TOP10_ITEMS = valid.slice(0, 10).map(i => normalizeItem(i));
+  document.getElementById('top10Row').innerHTML = TOP10_ITEMS.map((it, i) =>
+    `<div class="top-item"><div class="num">${i + 1}</div>${cardHTML(it)}</div>`).join('');
+
+  HERO_ITEMS = valid.filter(i => i.backdrop_path).slice(0, 5).map(i => normalizeItem(i));
+  if (HERO_ITEMS.length) {
+    renderHeroDots();
+    renderHero(0);
+    startHero();
+    HERO_ITEMS.slice(1).forEach(it => { if (it.backdrop) { const img = new Image(); img.src = it.backdrop; } });
+  }
+  return true;
+}
+
+function readCatalogCache() {
+  try {
+    const raw = localStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.trending ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const idlePaintQueue = [];
+let idlePaintScheduled = false;
+
+function scheduleIdlePaint(job) {
+  idlePaintQueue.push(job);
+  if (idlePaintScheduled) return;
+  idlePaintScheduled = true;
+  const run = () => {
+    const next = idlePaintQueue.shift();
+    if (next) next();
+    if (idlePaintQueue.length) {
+      if ('requestIdleCallback' in window) {
+        requestIdleCallback(run, { timeout: 500 });
+      } else {
+        setTimeout(run, 50);
+      }
+    } else {
+      idlePaintScheduled = false;
+    }
+  };
+  if ('requestIdleCallback' in window) {
+    requestIdleCallback(run, { timeout: 500 });
+  } else {
+    setTimeout(run, 50);
+  }
+}
+
+function paintCatalog(catalog) {
+  const painted = paintTrending(catalog.trending);
+  // Rows below the fold paint after the hero, one per idle slot, so the
+  // hero backdrop is never stuck behind a hundred card renders.
+  Object.entries(catalog.rows || {}).forEach(([rowId, row]) => {
+    if (row?.results) scheduleIdlePaint(() => renderRow(rowId, row.results, row.type));
+  });
+  return painted;
+}
+
 async function loadCatalog() {
+  // Paint instantly from the last visit's catalog, then refresh from TMDB.
+  const cached = readCatalogCache();
+  let painted = cached ? paintCatalog(cached) : false;
+
+  const fresh = { trending: null, rows: {} };
   const trending = await fetchTmdb('/trending/all/day');
   if (trending?.results) {
-    const valid = trending.results.filter(i => i.media_type === 'movie' || i.media_type === 'tv');
-    TOP10_ITEMS = valid.slice(0, 10).map(i => normalizeItem(i));
-    document.getElementById('top10Row').innerHTML = TOP10_ITEMS.map((it, i) =>
-      `<div class="top-item"><div class="num">${i + 1}</div>${cardHTML(it)}</div>`).join('');
-
-    HERO_ITEMS = valid.filter(i => i.backdrop_path).slice(0, 5).map(i => normalizeItem(i));
-    if (HERO_ITEMS.length) {
-      renderHeroDots();
-      renderHero(0);
-      startHero();
-    }
-  } else {
+    fresh.trending = trending;
+    painted = paintTrending(trending) || painted;
+  } else if (!painted) {
     toast('Unable to load TMDB catalog');
   }
 
-  fetchTmdb('/trending/movie/week').then(d => d?.results && renderRow('rowTrendingMovies', d.results, 'movie'));
-  fetchTmdb('/trending/tv/week').then(d => d?.results && renderRow('rowTrendingSeries', d.results, 'tv'));
-  fetchTmdb('/discover/movie', { with_genres: '28', sort_by: 'popularity.desc' }).then(d => d?.results && renderRow('rowAction', d.results, 'movie'));
-  fetchTmdb('/discover/movie', { with_genres: '35', sort_by: 'popularity.desc' }).then(d => d?.results && renderRow('rowComedy', d.results, 'movie'));
-  fetchTmdb('/discover/movie', { with_genres: '18', sort_by: 'vote_average.desc', 'vote_count.gte': '1500' }).then(d => d?.results && renderRow('rowDrama', d.results, 'movie'));
-  fetchTmdb('/movie/now_playing').then(d => d?.results && renderRow('rowNewReleases', d.results, 'movie'));
-  fetchTmdb('/tv/top_rated').then(d => d?.results && renderRow('rowBingeSeries', d.results, 'tv'));
+  await Promise.all(ROW_FETCHES.map(async ([rowId, endpoint, params, type]) => {
+    const d = await fetchTmdb(endpoint, params);
+    if (d?.results) {
+      fresh.rows[rowId] = { results: d.results, type };
+      scheduleIdlePaint(() => renderRow(rowId, d.results, type));
+    }
+  }));
+
+  if (fresh.trending) {
+    try {
+      localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(fresh));
+    } catch {
+      // Storage full or unavailable: the page still works without the cache.
+    }
+  }
 }
 
 /* ---------- Hero Slider ---------- */
@@ -1659,15 +1814,38 @@ function renderHeroDots() {
   heroDots.innerHTML = HERO_ITEMS.map((_, i) => `<button data-i="${i}" aria-label="Slide ${i + 1}"></button>`).join('');
 }
 
+let heroPainted = false;
+const heroBgImg = document.getElementById('heroBgImg');
+
+function applyHeroBackdrop(it) {
+  if (it.backdrop) {
+    heroBgImg.src = it.backdrop;
+    heroBgImg.style.display = '';
+    heroBg.style.backgroundImage = '';
+  } else {
+    heroBgImg.removeAttribute('src');
+    heroBgImg.style.display = 'none';
+    heroBg.setAttribute('style', artStyle(it, 110) + ';opacity:1');
+  }
+}
+
 function renderHero(i) {
   if (!HERO_ITEMS.length) return;
   heroIdx = i;
   const it = HERO_ITEMS[i];
-  const bgStyle = it.backdrop
-    ? `background-image:url('${it.backdrop}');opacity:1`
-    : artStyle(it, 110) + ';opacity:1';
-  heroBg.style.opacity = 0;
-  setTimeout(() => { heroBg.setAttribute('style', bgStyle); }, 250);
+  if (!heroPainted) {
+    // First paint: an <img> backdrop lets the browser fetch and decode it
+    // at high priority so the hero is the first thing on screen.
+    heroPainted = true;
+    applyHeroBackdrop(it);
+    heroBg.style.opacity = 1;
+  } else {
+    heroBg.style.opacity = 0;
+    setTimeout(() => {
+      applyHeroBackdrop(it);
+      heroBg.style.opacity = 1;
+    }, 250);
+  }
   document.getElementById('heroTitle').textContent = it.title;
   const rank = TOP10_ITEMS.findIndex(t => t.key === it.key);
   document.getElementById('heroMeta').innerHTML =
